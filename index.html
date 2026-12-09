@@ -107,10 +107,8 @@ tfoot td{font-weight:800}
 .legend span::before{content:"";display:inline-block;width:10px;height:10px;border-radius:3px;margin-right:5px;vertical-align:-1px}
 .legend .a::before{background:var(--ok)}.legend .b::before{background:var(--warn)}.legend .c::before{background:var(--bad)}
 </style>
-<script src="https://www.gstatic.com/firebasejs/10.12.2/firebase-app-compat.js"></script>
-<script src="https://www.gstatic.com/firebasejs/10.12.2/firebase-auth-compat.js"></script>
-<script src="https://www.gstatic.com/firebasejs/10.12.2/firebase-firestore-compat.js"></script>
-<script src="firebase-config.js"></script>
+<script src="https://cdn.jsdelivr.net/npm/@supabase/supabase-js@2/dist/umd/supabase.min.js"></script>
+<script src="supabase-config.js"></script>
 </head>
 <body>
 <div class="wrap">
@@ -124,7 +122,7 @@ tfoot td{font-weight:800}
 
 <div id="budcard" class="card hide">
   <h2>Cargar el presupuesto</h2>
-  <p class="muted" style="margin-top:0">Falta el presupuesto. Elige el archivo <b>presupuesto-2027-PRIVADO.json</b> (el que te pasó Claude). Se guarda en tu base de datos de Firebase, no en la web pública.</p>
+  <p class="muted" style="margin-top:0">Falta el presupuesto. Elige el archivo <b>presupuesto-2027-PRIVADO.json</b> (el que te pasó Claude). Se guarda en tu base de datos de Supabase, no en la web pública.</p>
   <input id="budfile" type="file" accept=".json,application/json">
 </div>
 <div id="codecard" class="card hide">
@@ -195,7 +193,6 @@ const now=new Date();
 let M=now.getFullYear()===2027?now.getMonth():(now.getFullYear()<2027?0:11);
 try{exps=JSON.parse(localStorage.getItem('pf27_exps')||'[]');who=localStorage.getItem('pf27_who')||''}catch(e){}
 let pending=new Set();try{pending=new Set(JSON.parse(localStorage.getItem('pf27_pend')||'[]'))}catch(e){}
-let col=null,dbReady=false;
 const saveLocal=()=>{try{localStorage.setItem('pf27_exps',JSON.stringify(exps));localStorage.setItem('pf27_pend',JSON.stringify([...pending]))}catch(e){}};
 
 // ---------- cálculo ----------
@@ -372,12 +369,12 @@ function parseAmt(s){
 }
 function put(e){
   exps.push(e);pending.add(e.id);saveLocal();
-  if(col)col.doc(e.id).set(e).then(()=>{pending.delete(e.id);saveLocal()}).catch(()=>{});
+  remoteSet(e);
 }
 function del(id){
   const e=exps.find(x=>x.id===id);if(!e)return;
   exps=exps.filter(x=>x.id!==id);pending.delete(id);saveLocal();
-  if(col)col.doc(id).delete().catch(()=>{});
+  pdel.add(id);savePdel();remoteDel(id);
   render();
   toast('Gasto borrado',()=>{put(e);render()});
 }
@@ -419,41 +416,53 @@ $('#tabs').addEventListener('click',ev=>{const b=ev.target.closest('button');if(
 $('#prev').onclick=()=>{if(M>0){M--;$('#dt').value=defaultDate();render()}};
 $('#next').onclick=()=>{if(M<11){M++;$('#dt').value=defaultDate();render()}};
 
-// ---------- sincronización (Firebase Firestore) ----------
+// ---------- sincronización (Supabase) ----------
 function setSync(s){$('#sync').textContent=s==='ok'?'☁ sincronizado':s==='wait'?'conectando…':s==='nocode'?'⚠ falta el código':'solo en este móvil'}
-let started=false,bdoc=null;
+let started=false,sb=null,famCode='';
+let pdel=new Set();try{pdel=new Set(JSON.parse(localStorage.getItem('pf27_pdel')||'[]'))}catch(e){}
+const savePdel=()=>{try{localStorage.setItem('pf27_pdel',JSON.stringify([...pdel]))}catch(e){}};
+async function remoteSet(e){
+  if(!sb)return;
+  try{const {error}=await sb.from('expenses').upsert({id:e.id,family:famCode,data:e});if(!error){pending.delete(e.id);saveLocal()}}catch(x){}
+}
+async function remoteDel(id){
+  if(!sb)return;
+  try{const {error}=await sb.from('expenses').delete().eq('id',id);if(!error){pdel.delete(id);savePdel()}}catch(x){}
+}
+async function remoteBudget(o){
+  const {error}=await sb.from('budget').upsert({family:famCode,data:o});
+  if(error)throw error;
+}
+let pulling=false;
+async function pull(){
+  if(!sb||pulling)return;
+  pulling=true;const t0=Date.now();
+  try{
+    const r=await sb.from('expenses').select('id,data');
+    if(r.error)throw r.error;
+    const ids=new Set(r.data.map(x=>x.id));
+    const remote=r.data.map(x=>x.data).filter(e=>e&&!pdel.has(e.id));
+    const local=exps.filter(e=>(pending.has(e.id)||e.ts>t0-20000)&&!ids.has(e.id)&&!pdel.has(e.id));
+    local.filter(e=>pending.has(e.id)).forEach(remoteSet);
+    [...pdel].forEach(remoteDel);
+    exps=remote.concat(local);saveLocal();setSync('ok');render();
+    const bg=await sb.from('budget').select('data').maybeSingle();
+    if(bg.data&&applyBudget(bg.data.data,true))render();
+    else if(!hasBudget)$('#budcard').classList.remove('hide');
+  }catch(e){setSync('local')}
+  pulling=false;
+}
 async function startSync(){
   if(started)return;
-  const cfg=window.FIREBASE_CONFIG;
-  if(!window.firebase||!cfg||!cfg.apiKey||/PEGA/.test(cfg.apiKey)){setSync('local');return}
+  const cfg=window.SUPABASE_CONFIG;
+  if(!window.supabase||!cfg||!cfg.url||/PEGA/.test(cfg.url)){setSync('local');return}
   const code=(localStorage.getItem('pf27_code')||'').trim();
   if(code.length<8){setSync('nocode');$('#codecard').classList.remove('hide');return}
-  started=true;setSync('wait');
-  try{
-    firebase.initializeApp(cfg);
-    await firebase.auth().signInAnonymously();
-    const fs=firebase.firestore();
-    try{await fs.enablePersistence({synchronizeTabs:true})}catch(e){}
-    const fam=fs.collection('families').doc(code);
-    col=fam.collection('expenses');
-    bdoc=fam.collection('meta').doc('budget');
-  }catch(e){setSync('local');return}
-  bdoc.onSnapshot(s=>{
-    if(s.exists&&applyBudget(s.data().b,true))render();
-    else if(!hasBudget)$('#budcard').classList.remove('hide');
-  },()=>{});
-  const slow=setTimeout(()=>setSync('local'),10000);
-  col.onSnapshot(snap=>{
-    clearTimeout(slow);
-    const remote=snap.docs.map(d=>({...d.data()}));
-    const ids=new Set(remote.map(e=>e.id));
-    const local=exps.filter(e=>pending.has(e.id)&&!ids.has(e.id));
-    if(!snap.metadata.fromCache){
-      local.forEach(e=>col.doc(e.id).set(e).then(()=>{pending.delete(e.id);saveLocal()}).catch(()=>{}));
-      remote.forEach(e=>pending.delete(e.id));
-    }
-    exps=remote.concat(local);saveLocal();setSync(snap.metadata.fromCache?'wait':'ok');render();
-  },()=>{clearTimeout(slow);setSync('local')});
+  started=true;famCode=code;setSync('wait');
+  sb=window.supabase.createClient(cfg.url,cfg.anonKey,{auth:{persistSession:false,autoRefreshToken:false},global:{headers:{'x-family-code':code}}});
+  await pull();
+  setInterval(()=>{if(!document.hidden)pull()},15000);
+  document.addEventListener('visibilitychange',()=>{if(!document.hidden)pull()});
 }
 $('#sync').onclick=()=>{$('#code').value=localStorage.getItem('pf27_code')||'';$('#codecard').classList.toggle('hide')};
 $('#codeok').onclick=()=>{
@@ -470,8 +479,8 @@ $('#budfile').addEventListener('change',async ev=>{
   try{
     const o=JSON.parse(await f.text());
     if(!applyBudget(o,true))throw new Error('formato');
-    if(bdoc)await bdoc.set({b:o});
-    toast(bdoc?'Presupuesto guardado y sincronizado':'Presupuesto cargado (solo en este móvil)');render();
+    if(sb)await remoteBudget(o);
+    toast(sb?'Presupuesto guardado y sincronizado':'Presupuesto cargado (solo en este móvil)');render();
   }catch(e){toast('Archivo no válido')}
   ev.target.value='';
 });
