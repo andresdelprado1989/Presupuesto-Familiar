@@ -129,6 +129,7 @@ tfoot td{font-weight:800}
   <h2>Código de la familia</h2>
   <p class="muted" style="margin-top:0">Escribe el mismo código (mínimo 8 caracteres, sin espacios) en todos los móviles para compartir los gastos. Es como una contraseña: no lo compartas fuera de la familia.</p>
   <div class="codeform"><input id="code" type="text" autocapitalize="off" autocorrect="off" spellcheck="false" placeholder="p. ej. familia-del-prado-2027"><button id="codeok" type="button">Guardar</button></div>
+  <p id="syncerr" class="muted" style="color:var(--bad)"></p>
   <p style="margin:12px 0 0"><button type="button" class="link" id="budopen">Cargar o actualizar el presupuesto</button></p>
 </div>
 <section id="v-mes">
@@ -417,8 +418,9 @@ $('#prev').onclick=()=>{if(M>0){M--;$('#dt').value=defaultDate();render()}};
 $('#next').onclick=()=>{if(M<11){M++;$('#dt').value=defaultDate();render()}};
 
 // ---------- sincronización (Supabase) ----------
-function setSync(s){$('#sync').textContent=s==='ok'?'☁ sincronizado':s==='wait'?'conectando…':s==='nocode'?'⚠ falta el código':'solo en este móvil'}
-let started=false,sb=null,famCode='';
+function setSync(s){$('#sync').textContent=s==='ok'?'☁ sincronizado':s==='wait'?'conectando…':s==='nocode'?'⚠ falta el código':s==='err'?'⚠ error de conexión (toca)':'solo en este móvil'}
+let started=false,sb=null,famCode='',lastErr='';
+function showErr(m){lastErr=m||'';const e=$('#syncerr');e.textContent=lastErr?('Detalle técnico: '+lastErr):'';if(lastErr){setSync('err');$('#codecard').classList.remove('hide')}}
 let pdel=new Set();try{pdel=new Set(JSON.parse(localStorage.getItem('pf27_pdel')||'[]'))}catch(e){}
 const savePdel=()=>{try{localStorage.setItem('pf27_pdel',JSON.stringify([...pdel]))}catch(e){}};
 async function remoteSet(e){
@@ -445,11 +447,11 @@ async function pull(){
     const local=exps.filter(e=>(pending.has(e.id)||e.ts>t0-20000)&&!ids.has(e.id)&&!pdel.has(e.id));
     local.filter(e=>pending.has(e.id)).forEach(remoteSet);
     [...pdel].forEach(remoteDel);
-    exps=remote.concat(local);saveLocal();setSync('ok');render();
+    exps=remote.concat(local);saveLocal();showErr('');setSync('ok');render();
     const bg=await sb.from('budget').select('data').maybeSingle();
     if(bg.data&&applyBudget(bg.data.data,true))render();
     else if(!hasBudget)$('#budcard').classList.remove('hide');
-  }catch(e){setSync('local')}
+  }catch(e){showErr((e&&(e.message||e.details))||String(e))}
   pulling=false;
 }
 async function startSync(){
@@ -476,12 +478,15 @@ $('#codeok').onclick=()=>{
 $('#budopen').onclick=()=>{$('#budcard').classList.remove('hide');$('#budcard').scrollIntoView()};
 $('#budfile').addEventListener('change',async ev=>{
   const f=ev.target.files[0];if(!f)return;
-  try{
-    const o=JSON.parse(await f.text());
-    if(!applyBudget(o,true))throw new Error('formato');
-    if(sb)await remoteBudget(o);
-    toast(sb?'Presupuesto guardado y sincronizado':'Presupuesto cargado (solo en este móvil)');render();
-  }catch(e){toast('Archivo no válido')}
+  let o;
+  try{o=JSON.parse(await f.text());if(!applyBudget(o,true))throw new Error('formato')}
+  catch(e){toast('Archivo no válido');ev.target.value='';return}
+  render();
+  if(!sb){toast('Presupuesto cargado (solo en este móvil)')}
+  else{
+    try{await remoteBudget(o);toast('Presupuesto guardado y sincronizado')}
+    catch(e){showErr('al guardar el presupuesto: '+((e&&(e.message||e.details))||String(e)));toast('Cargado en este móvil, pero NO se pudo guardar en Supabase')}
+  }
   ev.target.value='';
 });
 try{applyBudget(JSON.parse(localStorage.getItem('pf27_budget')||'null'),false)}catch(e){}
