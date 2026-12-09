@@ -611,7 +611,7 @@ function renderAju(){
     <div class="row2"><button class="chip" data-act="csv-bud">Presupuesto vs real ${Y} (Excel)</button></div>
     <div class="row2"><button class="big" type="button" data-act="backup">Copia de seguridad completa (.json)</button></div>
     <p class="muted">La copia incluye tu presupuesto: guárdala en un sitio privado.</p>
-    <label class="f">Restaurar una copia o cargar un presupuesto (.json)</label>
+    <label class="f">Restaurar una copia, cargar un presupuesto o importar un año (.json)</label>
     <input id="budfile2" class="fileb" type="file" accept=".json,application/json">
     <div id="fallback"></div></div>`;
   h+=`<div class="card"><h2>Código de la familia</h2><p class="muted" style="margin-top:0">Para cambiarlo o ver el estado de la conexión, toca el texto de arriba a la derecha.</p></div>`;
@@ -653,8 +653,49 @@ async function backup(){
   const ok=await saveFile(`copia-presupuesto-${isoDate(now)}.json`,'application/json',JSON.stringify(data,null,1));
   if(ok){try{localStorage.setItem('pf_lastbk',new Date().toISOString())}catch(e){}render()}
 }
+async function remoteSetMany(list){
+  if(!sb)return;
+  for(let i=0;i<list.length;i+=200){
+    const ch=list.slice(i,i+200);
+    try{const {error}=await sb.from('expenses').upsert(ch.map(e=>({id:e.id,family:famCode,data:e})));if(!error)ch.forEach(e=>pending.delete(e.id))}catch(x){}
+  }
+  saveLocal();
+}
+// importa un año completo: presupuesto + lo gastado cada mes (un apunte por categoría y mes)
+function importYear(o){
+  const y=+o.year;
+  if(!(y>=2000&&y<=2100)||!Array.isArray(o.rows)){toast('Archivo no válido');return}
+  const norm=s=>String(s).trim().toLowerCase();
+  const by={};BUD.cats.forEach(c=>by[norm(c.n)]=c);
+  let maxId=Math.max(0,...BUD.cats.map(c=>c.id)),nNew=0;
+  const ym={},real={};
+  o.rows.forEach(r=>{
+    if(!r||!r.n||!Array.isArray(r.b)||!Array.isArray(r.r))return;
+    let c=by[norm(r.n)];
+    if(!c){c={id:++maxId,g:GK[r.g]?r.g:'vp',n:String(r.n)};if(r.x)c.x=1;BUD.cats.push(c);by[norm(r.n)]=c;nNew++}
+    const b=ym[c.id]=ym[c.id]||Array(12).fill(0),rr=real[c.id]=real[c.id]||Array(12).fill(0);
+    for(let m=0;m<12;m++){b[m]=r2(b[m]+(Number(r.b[m])||0));rr[m]=r2(rr[m]+(Number(r.r[m])||0))}
+  });
+  BUD.years[y]=ym;
+  const list=[];
+  Object.keys(real).forEach(id=>real[id].forEach((v,m)=>{
+    if(!(v>0))return;
+    const last=new Date(y,m+1,0);
+    list.push({id:`imp${y}-${id}-${m}`,cat:+id,amt:v,date:`${y}-${pad(m+1)}-${pad(last.getDate())}`,note:'Importado del Excel',by:'',ts:last.getTime()});
+  }));
+  list.forEach(e=>{
+    const i=exps.findIndex(x=>x.id===e.id);if(i>=0)exps[i]=e;else exps.push(e);
+    pending.add(e.id);pdel.delete(e.id);
+  });
+  saveLocal();savePdel();
+  remoteSetMany(list);
+  Y=y;M=y===now.getFullYear()?now.getMonth():0;$('#dt').value=defaultDate();
+  commitBudget(`Año ${y} importado: ${list.length} apuntes${nNew?`, ${nNew} categorías nuevas`:''}`);
+  show('ano');
+}
 function importFile(text){
   let o;try{o=JSON.parse(text)}catch(e){toast('Archivo no válido');return}
+  if(o&&o.type==='year-import'){importYear(o);return}
   if(o&&Array.isArray(o.expenses)){
     let n=0;const have=new Set(exps.map(e=>e.id));
     o.expenses.forEach(e=>{if(e&&e.id&&e.date&&e.cat!=null&&e.amt>0&&!have.has(e.id)){exps.push(e);pending.add(e.id);remoteSet(e);n++}});
