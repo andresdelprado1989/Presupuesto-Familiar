@@ -150,6 +150,17 @@ textarea{width:100%;min-height:120px;font:12px monospace;background:var(--bg);co
 .radio input{margin-top:3px}
 .fileb{display:block;width:100%;font-size:13px}
 .closed{background:var(--idle-bg);border-radius:12px;padding:12px}
+.xed{background:var(--card);border:1px solid var(--line);border-radius:12px;padding:10px;margin:6px 0 8px}
+.xed label.f{margin-top:6px}
+.ent .e .x.ed{color:var(--acc);font-size:16px}
+.rc{display:flex;gap:10px;align-items:center;padding:9px 0;border-bottom:1px solid var(--line)}
+.rc:last-child{border:0}
+.rc .rd{width:74px;flex:none;font-size:12px;color:var(--mute);font-variant-numeric:tabular-nums}
+.rc .rm{flex:1;min-width:0}
+.rc .rm b{display:block;font-weight:600}
+.rc .rm small{display:block;color:var(--mute);overflow:hidden;text-overflow:ellipsis;white-space:nowrap}
+.rc .ra{display:flex;align-items:center;gap:2px;white-space:nowrap;font-variant-numeric:tabular-nums}
+.rc .x{border:0;background:none;color:var(--acc);font-size:17px;cursor:pointer;padding:2px 8px}
 </style>
 <script src="https://cdn.jsdelivr.net/npm/@supabase/supabase-js@2/dist/umd/supabase.min.js"></script>
 <script src="supabase-config.js"></script>
@@ -226,7 +237,7 @@ const isoDate=d=>d.getFullYear()+'-'+pad(d.getMonth()+1)+'-'+pad(d.getDate());
 const cap=s=>s[0].toUpperCase()+s.slice(1);
 
 // ---------- estado ----------
-let exps=[],tab='mes',open=new Set(),showAll=false,who='',editId=null,delArm=null,closing=false;
+let exps=[],tab='mes',open=new Set(),showAll=false,who='',editId=null,delArm=null,closing=false,editExp=null;
 const now=new Date();
 let Y=0,M=0;
 let BUD={cats:DEF_CATS.map(c=>({...c})),years:{},closed:{}};
@@ -420,6 +431,43 @@ document.addEventListener('click',showTip);
 document.addEventListener('mouseover',ev=>{if(ev.target.closest&&ev.target.closest('[data-tip]'))showTip(ev)});
 document.addEventListener('scroll',()=>$('#tip').classList.add('hide'),true);
 
+// ---------- editar un gasto y últimas anotaciones ----------
+const fdate=d=>d.slice(8)+'/'+d.slice(5,7)+'/'+d.slice(0,4);
+function expEditor(e){
+  const opts=GROUPS.map(G=>`<optgroup label="${G.n}">`+CATS.filter(c=>c.g===G.k&&(!c.x||c.id===e.cat)).map(c=>`<option value="${c.id}"${c.id===e.cat?' selected':''}>${esc(c.n)}</option>`).join('')+'</optgroup>').join('');
+  return `<div class="xed"><label class="f">Categoría</label><select data-xf="cat">${opts}</select>
+   <div class="row2"><div class="col"><label class="f">Importe (€)</label><input type="text" inputmode="decimal" data-xf="amt" value="${String(e.amt).replace('.',',')}"></div><div class="col"><label class="f">Fecha</label><input type="date" data-xf="dt" value="${esc(e.date)}"></div></div>
+   <label class="f">Nota</label><input type="text" data-xf="note" value="${esc(e.note||'')}">
+   <label class="f">Quién</label><select data-xf="by">${['','Andrés','Bea','Niños'].map(n=>`<option value="${n}"${(e.by||'')===n?' selected':''}>${n||'—'}</option>`).join('')}</select>
+   <div class="row2"><button class="big" type="button" data-act="save-exp">Guardar cambios</button></div>
+   <div class="row2"><button class="link" type="button" data-act="cancel-exp">Cancelar</button><button class="link neg" type="button" data-act="del-exp">Borrar este gasto</button></div></div>`;
+}
+const xq=k=>document.querySelector(`#v-${tab} [data-xf="${k}"]`);
+function saveExp(){
+  const i=exps.findIndex(x=>x.id===editExp);if(i<0){editExp=null;render();return}
+  const old=exps[i];
+  const cat=+xq('cat').value,amt=parseAmt(xq('amt').value),date=xq('dt').value;
+  if(!CBY[cat]){toast('Elige una categoría');return}
+  if(!(amt>0)){toast('Escribe un importe válido');return}
+  if(!/^\d{4}-\d\d-\d\d$/.test(date)){toast('Fecha no válida');return}
+  const y=+date.slice(0,4);
+  if(BUD.closed[yearOf(old)]||BUD.closed[y]){toast('Ese año está cerrado. Reábrelo en la pestaña Año.');return}
+  if(!BUD.years[y]){toast(`No hay presupuesto para ${y}. Créalo en Ajustes.`);return}
+  const n={...old,cat,amt,date,note:xq('note').value.trim().slice(0,80),by:xq('by').value};
+  exps[i]=n;pending.add(n.id);saveLocal();remoteSet(n);
+  editExp=null;Y=y;M=monthOf(n);$('#dt').value=defaultDate();
+  open.add(cat);
+  toast('Gasto corregido');render();
+}
+function recentCard(){
+  const list=[...exps].filter(e=>!String(e.id).startsWith('imp')&&CBY[e.cat]).sort((a,b)=>b.ts-a.ts).slice(0,5);
+  if(!list.length)return '';
+  return `<div class="card"><h2>Últimas 5 anotaciones</h2><div class="rec">`+list.map(e=>{
+    const at=new Date(e.ts).toLocaleString('es-ES',{day:'2-digit',month:'2-digit',hour:'2-digit',minute:'2-digit'});
+    return `<div class="rc"><span class="rd">${fdate(e.date)}</span><span class="rm"><b>${esc(CBY[e.cat].n)}</b><small>${e.note?esc(e.note):'sin nota'}${e.by?' · '+esc(e.by):''} · anotado ${at}</small></span><span class="ra"><b>${fmt(e.amt)}</b><button class="x" data-xedit="${e.id}" aria-label="Editar">✎</button></span></div>${editExp===e.id?expEditor(e):''}`;
+  }).join('')+`</div><p class="muted" style="margin:8px 0 0">Ordenadas por cuándo se anotaron. Toca ✎ para corregir importe, fecha o categoría.</p></div>`;
+}
+
 // ---------- pestaña: mes ----------
 function renderMonth(){
   const c=calc(M);
@@ -444,7 +492,7 @@ function renderMonth(){
         <div class="l2"><span class="tag">${icon[st]} ${label(G.kind,st,r,b)}</span><span>${b?Math.round(r/b*100)+'%':''}</span></div></button>`;
       if(op){
         const es=exps.filter(e=>e.cat===x.id&&yearOf(e)===Y&&monthOf(e)===M).sort((a,b)=>b.date.localeCompare(a.date)||b.ts-a.ts);
-        h+=`<div class="ent">`+(es.length?es.map(e=>`<div class="e"><span class="d">${+e.date.slice(8)} ${M3[M].toLowerCase()}</span><span class="n">${e.note?esc(e.note):'<small>sin nota</small>'}${e.by?` <small>· ${esc(e.by)}</small>`:''}</span><b>${fmt(e.amt)}</b><button class="x" data-del="${e.id}" aria-label="Borrar">✕</button></div>`).join(''):'<div class="muted" style="padding:4px 0">Aún no hay movimientos.</div>')+
+        h+=`<div class="ent">`+(es.length?es.map(e=>`<div class="e"><span class="d">${+e.date.slice(8)} ${M3[M].toLowerCase()}</span><span class="n">${e.note?esc(e.note):'<small>sin nota</small>'}${e.by?` <small>· ${esc(e.by)}</small>`:''}</span><b>${fmt(e.amt)}</b><button class="x ed" data-xedit="${e.id}" aria-label="Editar">✎</button><button class="x" data-del="${e.id}" aria-label="Borrar">✕</button></div>${editExp===e.id?expEditor(e):''}`).join(''):'<div class="muted" style="padding:4px 0">Aún no hay movimientos.</div>')+
         `<button class="add" data-quick="${x.id}">+ Añadir a ${esc(x.n)}</button></div>`;
       }
       h+=`</div>`;
@@ -477,7 +525,7 @@ function summaryText(m){
 }
 function renderSummary(){
   const m=M,c=calc(m);
-  if(!c.n){$('#v-res').innerHTML=`<div class="verdict idle"><div class="t">Resumen de ${MES[m]} ${Y}</div><div class="s">Todavía no hay gastos registrados en este mes.</div></div>`;return}
+  if(!c.n){$('#v-res').innerHTML=`<div class="verdict idle"><div class="t">Resumen de ${MES[m]} ${Y}</div><div class="s">Todavía no hay gastos registrados en este mes.</div></div>`+recentCard();return}
   const stG=status('out',c.gr,c.gb),diff=c.gb-c.gr;
   const ended=new Date(Y,m+1,0)<new Date(now.getFullYear(),now.getMonth(),now.getDate());
   const title=!ended?(stG==='bad'?`En curso: ya te has pasado ${fmt(-diff)}`:`En curso: llevas ${fmt(c.gr)} de ${fmt(c.gb)} (${c.gb?Math.round(c.gr/c.gb*100):0}%)`):stG==='bad'?`Te has pasado ${fmt(-diff)} del presupuesto`:stG==='warn'?`Dentro de presupuesto, pero justo (${fmt(diff)} de margen)`:`Dentro de presupuesto: te sobran ${fmt(diff)}`;
@@ -493,6 +541,7 @@ function renderSummary(){
    <div class="kpi ${status('sav',c.g.ah.r,c.g.ah.b)}"><div class="l">Ahorro</div><div class="v">${fmt(c.g.ah.r)}</div><div class="s">previsto ${fmt(c.g.ah.b)}${c.g.ing.r?` · ${pctSav}% de ingresos`:''}</div></div>
    <div class="kpi ${c.g.ing.r?(c.balR<0?'bad':'ok'):''}"><div class="l">Balance (ingresos − gastos − ahorro)</div><div class="v">${c.g.ing.r?sgn(c.balR):'—'}</div><div class="s">${c.g.ing.r?'previsto '+sgn(c.balB):'anota los ingresos para verlo'}</div></div>
   </div>
+  ${recentCard()}
   <div class="card"><h2>En qué has gastado</h2>${segBar(grpItems(c.g))}</div>
   <div class="card"><h2>Categorías con más gasto</h2>${hbars(topCats(x=>c.real[x.id],x=>bg(x,m),8))||''}<p class="muted" style="margin:0">Barra gris = presupuesto · azul = gastado · rojo = exceso.</p></div>`;
   if(over.length)h+=`<div class="card"><h2>Se han pasado</h2><div class="list">${over.map(o=>`<div class="r"><span>${esc(o.x.n)} <span class="muted">${fmt(c.real[o.x.id])} de ${fmt(bg(o.x,m))}</span></span><b class="neg">+${fmt(o.d)}</b></div>`).join('')}</div></div>`;
@@ -728,12 +777,12 @@ function render(){
   if(!hasBudget()&&!$('#budcard').dataset.skip)$('#budcard').classList.remove('hide');
 }
 function show(t){
-  tab=t;closing=false;
+  tab=t;closing=false;editExp=null;
   ['mes','res','ano','aju'].forEach(k=>$('#v-'+k).classList.toggle('hide',k!==t));
   document.querySelectorAll('#tabs button').forEach(b=>b.classList.toggle('on',b.dataset.t===t));
   render();window.scrollTo(0,0);
 }
-function setYear(y){Y=y;M=(y===now.getFullYear()?now.getMonth():0);$('#dt').value=defaultDate();closing=false;editId=null;render()}
+function setYear(y){Y=y;M=(y===now.getFullYear()?now.getMonth():0);$('#dt').value=defaultDate();closing=false;editId=null;editExp=null;render()}
 
 // ---------- formulario ----------
 function fillSelect(){
@@ -798,6 +847,7 @@ document.addEventListener('click',async ev=>{
   const d=t.dataset;
   if(d.open){const id=+d.open;open.has(id)?open.delete(id):open.add(id);render()}
   else if(d.del)del(d.del);
+  else if(d.xedit){editExp=editExp===d.xedit?null:d.xedit;render()}
   else if(d.chip){$('#cat').value=d.chip;renderRecent();$('#amt').focus()}
   else if(d.who){who=who===d.who?'':d.who;try{localStorage.setItem('pf27_who',who)}catch(e){}renderRecent()}
   else if(d.quick){$('#cat').value=d.quick;renderRecent();window.scrollTo({top:0,behavior:'smooth'});$('#amt').focus()}
@@ -810,6 +860,9 @@ document.addEventListener('click',async ev=>{
 });
 function act(a){
   const c=CBY[editId];
+  if(a==='save-exp'){saveExp();return}
+  if(a==='cancel-exp'){editExp=null;render();return}
+  if(a==='del-exp'){const id=editExp;editExp=null;del(id);return}
   if(a==='copy-sum'){
     const txt=summaryText(M);
     (navigator.clipboard?navigator.clipboard.writeText(txt):Promise.reject()).then(()=>toast('Resumen copiado')).catch(()=>toast('No se pudo copiar'));
@@ -850,8 +903,8 @@ function act(a){
 }
 $('#cat').addEventListener('change',renderRecent);
 $('#tabs').addEventListener('click',ev=>{const b=ev.target.closest('button');if(b)show(b.dataset.t)});
-$('#prev').onclick=()=>{if(M>0){M--;$('#dt').value=defaultDate();render()}};
-$('#next').onclick=()=>{if(M<11){M++;$('#dt').value=defaultDate();render()}};
+$('#prev').onclick=()=>{if(M>0){editExp=null;M--;$('#dt').value=defaultDate();render()}};
+$('#next').onclick=()=>{if(M<11){editExp=null;M++;$('#dt').value=defaultDate();render()}};
 $('#ysel').onchange=ev=>setYear(+ev.target.value);
 $('#budfile').addEventListener('change',handleFile);
 document.addEventListener('change',ev=>{if(ev.target.id==='budfile2')handleFile(ev)});
@@ -882,9 +935,10 @@ async function pull(){
     const r=await sb.from('expenses').select('id,data');
     if(r.error)throw r.error;
     const ids=new Set(r.data.map(x=>x.id));
-    const remote=r.data.map(x=>x.data).filter(e=>e&&!pdel.has(e.id));
+    const mine=new Map(exps.map(e=>[e.id,e]));
+    const remote=r.data.map(x=>x.data).filter(e=>e&&!pdel.has(e.id)).map(e=>pending.has(e.id)&&mine.has(e.id)?mine.get(e.id):e);
     const local=exps.filter(e=>(pending.has(e.id)||e.ts>t0-20000)&&!ids.has(e.id)&&!pdel.has(e.id));
-    local.filter(e=>pending.has(e.id)).forEach(remoteSet);
+    exps.filter(e=>pending.has(e.id)&&!pdel.has(e.id)).forEach(remoteSet);
     [...pdel].forEach(remoteDel);
     exps=remote.concat(local);saveLocal();
     const bq=await sb.from('budget').select('data').maybeSingle();
@@ -898,8 +952,8 @@ async function pull(){
       }
     }else if(!bq.data&&hasBudget()){remoteBudget(BUD).catch(()=>{})}
     showErr('');setSync('ok');
-    const ns=exps.map(e=>e.id+e.amt+e.cat+e.date+(e.note||'')).sort().join('|')+JSON.stringify(BUD).length+Y;
-    if(ns!==sig&&!(tab==='aju'&&editId!==null)){sig=ns;render()}
+    const ns=exps.map(e=>e.id+e.amt+e.cat+e.date+(e.note||'')+(e.by||'')).sort().join('|')+JSON.stringify(BUD).length+Y;
+    if(ns!==sig&&editExp===null&&!(tab==='aju'&&editId!==null)){sig=ns;render()}
   }catch(e){showErr((e&&(e.message||e.details))||String(e))}
   pulling=false;
 }
